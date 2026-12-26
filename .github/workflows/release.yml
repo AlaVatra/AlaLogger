@@ -54,14 +54,11 @@ jobs:
     # Declared at job level, not on the step: a step's own `env` is not visible
     # to that step's `if`, so a check keyed on it would skip silently forever.
     env:
-      MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
       CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
-      MODRINTH_PROJECT: ${{ vars.MODRINTH_PROJECT_ID }}
       CURSEFORGE_PROJECT: ${{ vars.CURSEFORGE_PROJECT_ID }}
-      # Set either to 'true' as a repository variable to publish without that
-      # platform on purpose. Absent a variable, a missing token is an error
-      # rather than a skip - see "Check the publishing configuration" below.
-      SKIP_MODRINTH: ${{ vars.SKIP_MODRINTH }}
+      # Set to 'true' as a repository variable to publish without CurseForge
+      # on purpose. Absent the variable, a missing token is an error rather than
+      # a skip - see "Check the publishing configuration" below.
       SKIP_CURSEFORGE: ${{ vars.SKIP_CURSEFORGE }}
 
     steps:
@@ -75,12 +72,6 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           fail=0
-          if [ "$SKIP_MODRINTH" != "true" ]; then
-            [ -n "$MODRINTH_TOKEN" ]   || { echo "::error::MODRINTH_TOKEN is not set. Add it, or set the repository variable SKIP_MODRINTH=true to publish without Modrinth on purpose."; fail=1; }
-            [ -n "$MODRINTH_PROJECT" ] || { echo "::error::the repository variable MODRINTH_PROJECT_ID is not set"; fail=1; }
-          else
-            echo "::warning::SKIP_MODRINTH=true - this release will not reach Modrinth"
-          fi
           if [ "$SKIP_CURSEFORGE" != "true" ]; then
             [ -n "$CURSEFORGE_TOKEN" ]   || { echo "::error::CURSEFORGE_TOKEN is not set. Add it, or set the repository variable SKIP_CURSEFORGE=true to publish without CurseForge on purpose."; fail=1; }
             [ -n "$CURSEFORGE_PROJECT" ] || { echo "::error::the repository variable CURSEFORGE_PROJECT_ID is not set"; fail=1; }
@@ -197,7 +188,7 @@ jobs:
       # %(contents) is the whole message, verbatim. Do NOT rebuild it from
       # %(contents:subject) and %(contents:body): git treats the subject as the
       # first PARAGRAPH and folds its line breaks into one line, so a wrapped
-      # opening paragraph arrives on three store pages reflowed into a single
+      # opening paragraph arrives on the release pages reflowed into a single
       # long line.
       #
       # The tag is fetched again before it is read, and that is not redundant.
@@ -304,11 +295,8 @@ jobs:
         mc: ${{ fromJSON(needs.versions.outputs.list) }}
 
     env:
-      MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
       CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
-      MODRINTH_PROJECT: ${{ vars.MODRINTH_PROJECT_ID }}
       CURSEFORGE_PROJECT: ${{ vars.CURSEFORGE_PROJECT_ID }}
-      SKIP_MODRINTH: ${{ vars.SKIP_MODRINTH }}
       SKIP_CURSEFORGE: ${{ vars.SKIP_CURSEFORGE }}
       VERSION: ${{ needs.versions.outputs.version }}
       MC: ${{ matrix.mc }}
@@ -327,10 +315,7 @@ jobs:
           name: notes
 
       # What this game version's files are and how they are labelled, in one
-      # place. The Modrinth version number carries the game version because
-      # Modrinth refuses a number it already has: "0.1.5+fabric" for 26.2 and
-      # for 26.3 would be one number, and the second upload would be rejected -
-      # or, worse, skipped by the check below as "already published".
+      # place.
       #
       # NeoForge for a game version whose NeoForge is still a beta is published
       # as a beta file; the "-beta" in versions/<mc>.properties is the signal.
@@ -348,53 +333,6 @@ jobs:
           echo "neoforge_type=$NEOFORGE_TYPE" >> "$GITHUB_OUTPUT"
           echo "Minecraft $MC: Fabric release, NeoForge $NEOFORGE ($NEOFORGE_TYPE), Forge release"
           ls -la jars
-
-      # Re-running a failed release must not create a second copy of a version
-      # that already uploaded. Modrinth rejects a duplicate version number, but
-      # with an error that looks like any other failure; asking first turns that
-      # into a clean skip.
-      - name: Which Modrinth versions already exist
-        id: modrinth_check
-        if: startsWith(github.ref, 'refs/tags/') && env.SKIP_MODRINTH != 'true'
-        run: |
-          versions=$(curl -sSf --retry 5 --retry-delay 15 --retry-all-errors \
-            --connect-timeout 20 --max-time 180 \
-            "https://api.modrinth.com/v2/project/$MODRINTH_PROJECT/version" \
-            -H "User-Agent: AlaMine-Team-Org/AlaLogger-release/1.0")
-          for loader in fabric neoforge forge; do
-            exists=$(printf '%s' "$versions" | jq -r --arg v "$VERSION-mc$MC+$loader" \
-              'any(.[]; .version_number == $v)')
-            echo "${loader}_exists=$exists" >> "$GITHUB_OUTPUT"
-            echo "Modrinth $VERSION-mc$MC+$loader already published: $exists"
-          done
-
-      # Two Modrinth versions per game version, not one version with two files.
-      #
-      # Modrinth attaches dependencies to a VERSION, not to a file. The Fabric
-      # build requires Fabric API and the NeoForge build does not, so a single
-      # version carrying both jars would either declare Fabric API for a file that
-      # does not need it or omit it from the one that does. Two versions keep each
-      # jar honest, at the cost of a "+loader" suffix in the version number.
-      - name: Publish Fabric to Modrinth
-        if: startsWith(github.ref, 'refs/tags/') && inputs.dry_run != true && env.SKIP_MODRINTH != 'true' && steps.modrinth_check.outputs.fabric_exists != 'true'
-        env:
-          JAR: ${{ steps.files.outputs.fabric_jar }}
-          RELEASE_TYPE: release
-        run: bash .github/scripts/publish-modrinth.sh fabric
-
-      - name: Publish NeoForge to Modrinth
-        if: startsWith(github.ref, 'refs/tags/') && inputs.dry_run != true && env.SKIP_MODRINTH != 'true' && steps.modrinth_check.outputs.neoforge_exists != 'true'
-        env:
-          JAR: ${{ steps.files.outputs.neoforge_jar }}
-          RELEASE_TYPE: ${{ steps.files.outputs.neoforge_type }}
-        run: bash .github/scripts/publish-modrinth.sh neoforge
-
-      - name: Publish Forge to Modrinth
-        if: startsWith(github.ref, 'refs/tags/') && inputs.dry_run != true && env.SKIP_MODRINTH != 'true' && steps.modrinth_check.outputs.forge_exists != 'true'
-        env:
-          JAR: ${{ steps.files.outputs.forge_jar }}
-          RELEASE_TYPE: release
-        run: bash .github/scripts/publish-modrinth.sh forge
 
       # CurseForge identifies game versions, loaders and environments by numeric
       # id, and rejects an upload that names none of them.
@@ -513,7 +451,7 @@ jobs:
           curl -sSf --retry 5 --retry-delay 15 --retry-all-errors \
             --connect-timeout 20 --max-time 180 \
             "https://api.cfwidget.com/minecraft/mc-mods/$CURSEFORGE_PROJECT" \
-            -H "User-Agent: AlaMine-Team-Org/AlaLogger-release/1.0" \
+            -H "User-Agent: AlaVatra/AlaLogger-release/1.0" \
             -o cfwidget.json
 
           if ! jq -e --arg id "$CURSEFORGE_PROJECT" \
